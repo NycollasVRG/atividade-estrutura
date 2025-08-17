@@ -17,11 +17,13 @@ typedef struct __declspec(align(8)) Node {
     struct Node* next;
 } Node;
 
-// Variáveis globais com proteção básica
+// Variáveis globais
 static Node* volatile head = NULL;
 static Node* volatile tail = NULL;
 static volatile long long count = 0;
-static CRITICAL_SECTION cs;  // Seção crítica para thread safety
+static volatile long long delivered = 0;   // Quantos IDs já foram entregues
+static long long max_deliver = 0;          // Limite máximo de entregas
+static CRITICAL_SECTION cs;                // Seção crítica para thread safety
 
 // Inicializa a lista
 void init_list() {
@@ -139,14 +141,16 @@ SOCKET init_server() {
 }
 
 int main(int argc, char *argv[]) {
-    if (argc != 2) {
-        fprintf(stderr, "Uso: %s <numero_de_IDs>\n", argv[0]);
+    if (argc != 3) {
+        fprintf(stderr, "Uso: %s <numero_de_IDs> <limite_de_entregas>\n", argv[0]);
         return EXIT_FAILURE;
     }
 
     const long long num_ids = atoll(argv[1]);
-    if (num_ids <= 0) {
-        fprintf(stderr, "Numero de IDs deve ser positivo\n");
+    max_deliver = atoll(argv[2]);
+
+    if (num_ids <= 0 || max_deliver <= 0) {
+        fprintf(stderr, "Numero de IDs e limite devem ser positivos\n");
         return EXIT_FAILURE;
     }
 
@@ -164,7 +168,7 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
-    // Geração paralelizável (se adaptado para threads)
+    // Gera IDs
     long long i;
     for (i = 0; i < num_ids; i++) {
         id_pool[i] = (int)(i + 1);
@@ -177,7 +181,8 @@ int main(int argc, char *argv[]) {
     }
     _aligned_free(id_pool);
 
-    printf("Pronto! %lld IDs carregados.\n\n", count);
+    printf("Pronto! %lld IDs carregados.\n", count);
+    printf("Máximo de %lld IDs poderá ser entregue.\n\n", max_deliver);
 
     SOCKET server = init_server();
     if (server == INVALID_SOCKET) {
@@ -187,7 +192,7 @@ int main(int argc, char *argv[]) {
 
     printf("Servidor aguardando conexoes na porta %d...\n", PORT);
 
-    while (1) {
+    while (delivered < max_deliver) {  // <-- agora respeita limite
         SOCKET client;
         struct sockaddr_in client_addr;
         int addrlen = sizeof(client_addr);
@@ -209,8 +214,9 @@ int main(int argc, char *argv[]) {
         if (strncmp(buffer, "GET_ID", 6) == 0) {
             char response[RESPONSE_SIZE];
             int id = remove_from_head();
-            if (id != -1) {
+            if (id != -1 && delivered < max_deliver) {
                 _snprintf(response, RESPONSE_SIZE, "ID:%d", id);
+                delivered++;
             } else {
                 strncpy(response, "END", RESPONSE_SIZE);
             }
@@ -219,8 +225,11 @@ int main(int argc, char *argv[]) {
         closesocket(client);
     }
 
+    printf("Limite de %lld IDs atingido. Encerrando servidor...\n", max_deliver);
+
     closesocket(server);
     destroy_list();
     WSACleanup();
     return 0;
 }
+
